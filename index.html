@@ -16,7 +16,8 @@
   (async () => {
     try {
       const { initializeApp } = await import("https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js");
-      const { getDatabase, ref, get: dbGet, set: dbSet, remove: dbRemove, onValue } = await import("https://www.gstatic.com/firebasejs/12.15.0/firebase-database.js");
+      const { getDatabase, ref, get: dbGet, set: dbSet, remove: dbRemove, onValue, runTransaction, push, query, limitToLast } = await import("https://www.gstatic.com/firebasejs/12.15.0/firebase-database.js");
+      const { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, EmailAuthProvider, reauthenticateWithCredential, updatePassword } = await import("https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js");
 
       const firebaseConfig = {
         apiKey: "AIzaSyDjLEEl6O8StDHUVWwEMR0E5n4iCyUBIZY",
@@ -34,6 +35,21 @@
 
       const app = initializeApp(firebaseConfig);
       const db = getDatabase(app);
+      const auth = getAuth(app);
+
+      // ===== Login (Firebase Authentication, usuario + contraseña) =====
+      window.authApi = {
+        onChange(cb) { onAuthStateChanged(auth, cb); },
+        login(email, password) { return signInWithEmailAndPassword(auth, email, password); },
+        logout() { return signOut(auth); },
+        async cambiarPassword(actual, nueva) {
+          const u = auth.currentUser;
+          if (!u) throw new Error('Sin sesión');
+          const cred = EmailAuthProvider.credential(u.email, actual);
+          await reauthenticateWithCredential(u, cred);
+          await updatePassword(u, nueva);
+        }
+      };
 
       window.storage = {
         async get(key) {
@@ -51,6 +67,22 @@
         },
         async list() {
           return {keys: []};
+        },
+        // Escritura atómica: fn recibe el valor actual del servidor y devuelve el nuevo.
+        // Si otro usuario guardó en el medio, Firebase vuelve a llamar a fn con el valor nuevo.
+        async transaction(key, fn) {
+          const res = await runTransaction(ref(db, 'data/' + claveSegura(key)), (actual) => fn(actual), {applyLocally: false});
+          return {committed: res.committed, value: res.snapshot.val()};
+        },
+        // Registro de auditoría: solo se agregan entradas, nunca se modifican ni borran.
+        async auditar(entrada) {
+          await push(ref(db, 'auditoria'), entrada);
+        },
+        async leerAuditoria(cantidad) {
+          const snap = await dbGet(query(ref(db, 'auditoria'), limitToLast(cantidad)));
+          const lista = [];
+          snap.forEach(ch => { lista.push(Object.assign({id: ch.key}, ch.val())); });
+          return lista;
         },
         watch(key, onChange) {
           try {
@@ -1614,15 +1646,6 @@
     background:#fff;
   }
 
-  details.plegable>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;margin-bottom:0;}
-  details.plegable>summary::-webkit-details-marker{display:none;}
-  details.plegable>summary::before{content:'▸';display:inline-block;transition:transform .15s;color:var(--text-muted);}
-  details.plegable[open]>summary::before{transform:rotate(90deg);}
-  details.plegable[open]>summary{margin-bottom:12px;}
-  .cliente-pedidos{flex-basis:100%;border-top:1px dashed var(--hairline);padding-top:8px;font-size:12.5px;}
-  .cliente-pedidos .cp-titulo{font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px;}
-  .cliente-pedidos .cp-item{margin:2px 0;}
-  .cliente-pedidos .cp-meta{color:var(--text-muted);font-family:var(--font-mono);font-size:11.5px;}
   .cliente-card{
     background:var(--card);
     border:1px solid var(--hairline);
@@ -1752,6 +1775,73 @@
     gap:10px;
   }
 
+  /* ===== Login ===== */
+  .login-overlay{
+    position:fixed;inset:0;z-index:500;
+    background:linear-gradient(160deg, var(--graphite) 0%, var(--accent-line) 100%);
+    display:flex;align-items:center;justify-content:center;padding:20px;
+  }
+  .login-overlay.oculto{display:none;}
+  .login-box{
+    background:#fff;border-radius:14px;padding:28px 26px;width:100%;max-width:360px;
+    box-shadow:0 14px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:14px;
+  }
+  .login-box .eyebrow{color:var(--text-muted);margin:0;}
+  .login-box h1{color:var(--text);font-size:22px;margin:0 0 4px;}
+  .login-box button.primary{width:100%;padding:12px;font-size:15px;}
+  .login-box button.primary:disabled{opacity:.6;cursor:wait;}
+  .login-error{font-size:13px;color:var(--orange-text);background:var(--orange-bg);border-radius:6px;padding:8px 10px;display:none;}
+  .login-error.visible{display:block;}
+  .login-ayuda{font-size:11.5px;color:var(--text-muted);text-align:center;margin:0;}
+
+  /* ===== Usuario en el header ===== */
+  .header-acciones{display:flex;align-items:center;gap:10px;}
+  .user-dropdown{position:relative;}
+  .user-btn{
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);color:#EDEFEE;
+    height:40px;border-radius:20px;padding:0 14px;font-family:var(--font-body);font-size:13px;
+    cursor:pointer;display:flex;align-items:center;gap:6px;
+  }
+  .user-btn:hover{background:rgba(255,255,255,.16);}
+  .user-menu{top:calc(100% + 10px);margin-top:0;z-index:150;}
+
+  /* ===== Marca de última modificación ===== */
+  .ultima-mod{font-family:var(--font-body);font-size:11px;color:var(--text-muted);margin-top:4px;}
+
+  /* ===== Historial de cambios ===== */
+  .hist-filtros{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:1.5rem 0 1rem;}
+  .hist-filtros input,.hist-filtros select{
+    padding:8px 10px;border:1px solid var(--hairline);border-radius:8px;
+    font-family:var(--font-body);font-size:13px;background:var(--card);
+  }
+  .hist-filtros input[type=text]{flex:1;min-width:180px;}
+  .hist-filtro-id{
+    display:inline-flex;align-items:center;gap:8px;background:var(--blue-bg);color:var(--blue-text);
+    border-radius:20px;padding:6px 12px;font-size:12.5px;font-weight:600;margin-bottom:10px;
+  }
+  .hist-filtro-id button{background:transparent;border:none;color:var(--blue-text);cursor:pointer;font-size:13px;}
+  .hist-item{
+    background:var(--card);border:1px solid var(--hairline);border-left:5px solid var(--blue);
+    border-radius:8px;padding:10px 14px;margin-bottom:8px;
+  }
+  .hist-item.alta{border-left-color:var(--green);}
+  .hist-item.baja{border-left-color:var(--orange);}
+  .hist-item.sistema{border-left-color:var(--amber);}
+  .hist-item-top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline;}
+  .hist-item-accion{font-weight:600;font-size:14px;}
+  .hist-item-quien{font-family:var(--font-mono);font-size:12px;color:var(--text-muted);white-space:nowrap;}
+  .hist-item-quien b{color:var(--graphite);}
+  .hist-item-desc{font-size:13px;color:var(--text);margin-top:2px;}
+  .hist-item-conflicto{font-size:12px;color:var(--orange-text);background:var(--orange-bg);border-radius:5px;padding:3px 8px;margin-top:5px;display:inline-block;}
+  .hist-detalle-toggle{background:transparent;border:none;color:var(--blue);font-size:12px;cursor:pointer;padding:4px 0 0;font-family:var(--font-body);}
+  .hist-cambios{margin-top:6px;border-top:1px dashed var(--hairline);padding-top:6px;display:flex;flex-direction:column;gap:4px;}
+  .hist-cambio{font-size:12px;font-family:var(--font-body);display:grid;grid-template-columns:150px 1fr;gap:8px;}
+  .hist-cambio-campo{color:var(--text-muted);font-weight:600;}
+  .hist-cambio-valor{font-family:var(--font-mono);word-break:break-word;}
+  .hist-cambio-valor .antes{color:var(--orange-text);text-decoration:line-through;}
+  .hist-cambio-valor .despues{color:var(--green-text);}
+  @media (max-width:560px){ .hist-cambio{grid-template-columns:1fr;} }
+
   @media print {
     body *{visibility:hidden;}
     #printArea, #printArea *{visibility:visible;}
@@ -1790,6 +1880,39 @@
 </head>
 <body>
 
+<div class="login-overlay" id="loginOverlay">
+  <form class="login-box" id="loginForm" autocomplete="on">
+    <p class="eyebrow">Tacca Hnos. S.A.</p>
+    <h1>Control de facturación y cobranza</h1>
+    <div class="field">
+      <label for="loginUsuario">Usuario</label>
+      <input type="text" id="loginUsuario" autocomplete="username" autocapitalize="none" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="loginPassword">Contraseña</label>
+      <input type="password" id="loginPassword" autocomplete="current-password">
+    </div>
+    <div class="login-error" id="loginError"></div>
+    <button class="primary" type="submit" id="btnLogin" disabled>Conectando…</button>
+    <p class="login-ayuda">Si no tenés usuario, pedíselo al administrador del sistema.</p>
+  </form>
+</div>
+
+<div class="modal-overlay" id="passwordOverlay">
+  <div class="modal-box" style="max-width:380px;">
+    <h2 style="font-family:var(--font-display);font-size:18px;font-weight:600;margin:0 0 14px;">🔑 Cambiar contraseña</h2>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div class="field"><label>Contraseña actual</label><input type="password" id="pwActual" autocomplete="current-password"></div>
+      <div class="field"><label>Contraseña nueva (mínimo 6 caracteres)</label><input type="password" id="pwNueva" autocomplete="new-password"></div>
+      <div class="field"><label>Repetí la contraseña nueva</label><input type="password" id="pwRepetir" autocomplete="new-password"></div>
+    </div>
+    <div class="modal-actions" style="margin-top:16px;">
+      <button class="ghost" id="btnPwCancelar">Cancelar</button>
+      <button class="primary" id="btnPwGuardar">Guardar</button>
+    </div>
+  </div>
+</div>
+
 <header class="topbar">
   <div class="wrap header-inner" style="padding:0;">
     <div>
@@ -1797,14 +1920,23 @@
       <h1>Control de facturación y cobranza</h1>
       <p class="header-resumen" id="headerResumen"></p>
     </div>
-    <div class="notif-dropdown">
-      <button class="notif-bell" id="btnNotifBell" title="Notificaciones">
-        🔔
-        <span class="notif-badge" id="notifBadge" style="display:none;">0</span>
-      </button>
-      <div class="notif-menu" id="notifMenu">
-        <div class="notif-menu-header">Notificaciones</div>
-        <div id="notifList" class="notif-list"></div>
+    <div class="header-acciones">
+      <div class="notif-dropdown">
+        <button class="notif-bell" id="btnNotifBell" title="Notificaciones">
+          🔔
+          <span class="notif-badge" id="notifBadge" style="display:none;">0</span>
+        </button>
+        <div class="notif-menu" id="notifMenu">
+          <div class="notif-menu-header">Notificaciones</div>
+          <div id="notifList" class="notif-list"></div>
+        </div>
+      </div>
+      <div class="user-dropdown">
+        <button class="user-btn" id="btnUserMenu" title="Tu usuario">👤 <span id="userNombre">—</span> ▾</button>
+        <div class="dropdown-menu user-menu" id="userMenu">
+          <button id="btnCambiarPassword">🔑 Cambiar contraseña</button>
+          <button id="btnLogout">🚪 Cerrar sesión</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1821,10 +1953,11 @@
       <span class="tab" data-tab="bitacoraventas">Bitácora de ventas</span>
       <span class="tab" data-tab="clientes">Clientes</span>
       <span class="tab" data-tab="productos">Productos</span>
+      <span class="tab" data-tab="historial">🕘 Historial</span>
       <span class="tab tab-revision-btn" data-tab="revision">📊 Revisión</span>
     </div>
     <div class="datos-dropdown">
-      <button class="datos-btn" id="btnDatosMenu">💾 Datos guardados localmente ▾</button>
+      <button class="datos-btn" id="btnDatosMenu">💾 Datos y backups ▾</button>
       <div class="dropdown-menu" id="dropdownMenu">
         <button id="btnExportar">Exportar backup (.json)</button>
         <button id="btnImportar">Importar backup (.json)</button>
@@ -2014,8 +2147,6 @@
         <button class="primary" id="btnGuardarPedido">Guardar pedido</button>
       </div>
     </div>
-
-    <div id="totalPedidos" style="font-family:var(--font-body);font-size:14px;margin:4px 0 12px;"></div>
 
     <div id="contenidoPedidos">
       <div class="loading">Cargando pedidos...</div>
@@ -2584,18 +2715,18 @@
       </div>
     </div>
 
-    <details class="chart-card plegable" id="detRanking">
-      <summary class="chart-title">Ranking de clientes (histórico)</summary>
+    <div class="chart-card">
+      <div class="chart-title">Ranking de clientes (histórico)</div>
       <table class="client-table">
         <thead>
           <tr><th>#</th><th>Cliente</th><th>Total histórico vendido</th><th>Facturas</th><th>Última compra</th><th>Debe actualmente</th></tr>
         </thead>
         <tbody id="rankingBody"></tbody>
       </table>
-    </details>
+    </div>
 
-    <details class="chart-card plegable" id="detMorosos">
-      <summary class="chart-title">⚠️ Clientes que más tardan en pagar</summary>
+    <div class="chart-card">
+      <div class="chart-title">⚠️ Clientes que más tardan en pagar</div>
       <p style="font-family:var(--font-body);font-size:12.5px;color:var(--text-muted);margin:-4px 0 12px;">Según el atraso promedio entre la fecha de vencimiento y la fecha en que efectivamente pagaron, más las facturas vencidas que tienen hoy sin cobrar.</p>
       <table class="client-table">
         <thead>
@@ -2603,7 +2734,7 @@
         </thead>
         <tbody id="morososBody"></tbody>
       </table>
-    </details>
+    </div>
 
     <div id="clientesList" style="margin-top:1.25rem;"></div>
   </div>
@@ -2658,6 +2789,28 @@
     </div>
   </div>
 
+  <div id="viewHistorial" style="display:none;">
+    <div class="hist-filtros">
+      <input type="text" id="histBuscador" placeholder="Buscar por cliente, factura, acción...">
+      <select id="histUsuario"><option value="">Todos los usuarios</option></select>
+      <select id="histEntidad">
+        <option value="">Todo</option>
+        <option value="Venta">Ventas</option>
+        <option value="Cliente">Clientes</option>
+        <option value="Pedido">Pedidos</option>
+        <option value="Producto">Productos</option>
+        <option value="Egreso">Egresos</option>
+        <option value="Configuración">Configuración</option>
+        <option value="Sistema">Sistema (login, backups)</option>
+      </select>
+      <input type="date" id="histDesde" title="Desde">
+      <input type="date" id="histHasta" title="Hasta">
+      <button class="ghost" id="btnHistActualizar">↻ Actualizar</button>
+    </div>
+    <div id="histFiltroId"></div>
+    <div id="histLista"><div class="loading">Cargando historial...</div></div>
+  </div>
+
   <p class="footnote">Los datos se guardan automáticamente en esta app. Recomendamos exportar un backup (.json) cada tanto como respaldo propio.</p>
 </div>
 
@@ -2669,6 +2822,318 @@ let productos = [];
 let editandoProductoId = null;
 let papelera = [];
 const PAPELERA_DIAS_RETENCION = 7;
+
+/* =====================================================================
+   USUARIO, GUARDADO SEGURO Y AUDITORÍA
+   ---------------------------------------------------------------------
+   - Login: el usuario escribe solo su nombre (ej. "juan"); internamente
+     se convierte en juan@DOMINIO_USUARIOS, que es como se crea en Firebase.
+   - Guardado: en vez de pisar la lista entera, cada guardado calcula qué
+     registros agregó / cambió / borró esta persona y los aplica sobre lo
+     que haya HOY en el servidor (transacción). Así dos personas cargando
+     a la vez no se pisan.
+   - Auditoría: cada alta / modificación / baja queda registrada con el
+     usuario, la fecha y hora, y qué campos cambiaron (antes → después).
+   ===================================================================== */
+
+const DOMINIO_USUARIOS = 'tacca.local';
+let usuarioActual = null; // {uid, email, nombre}
+
+function emailDesdeUsuario(usuario) {
+  const u = String(usuario || '').trim().toLowerCase();
+  if (!u) return '';
+  return u.includes('@') ? u : `${u}@${DOMINIO_USUARIOS}`;
+}
+
+function nombreDesdeEmail(email) {
+  const e = String(email || '');
+  const sufijo = '@' + DOMINIO_USUARIOS;
+  return e.toLowerCase().endsWith(sufijo) ? e.slice(0, -sufijo.length) : e;
+}
+
+// Copia del último valor conocido del servidor por clave (string JSON)
+const baseRemota = {};
+
+function parseSeguro(str) {
+  if (str == null) return [];
+  try {
+    const v = typeof str === 'string' ? JSON.parse(str) : str;
+    return Array.isArray(v) ? v : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+// JSON con claves ordenadas: para comparar objetos sin falsos positivos por orden de campos
+function estable(v) {
+  if (Array.isArray(v)) return '[' + v.map(estable).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort().filter(k => v[k] !== undefined)
+      .map(k => JSON.stringify(k) + ':' + estable(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+const CAMPOS_META = ['creado_por', 'creado_en', 'modificado_por', 'modificado_en'];
+function sinMeta(o) {
+  const c = Object.assign({}, o);
+  CAMPOS_META.forEach(k => delete c[k]);
+  return c;
+}
+
+function mapaPorId(arr) {
+  const m = new Map();
+  arr.forEach(x => { if (x && x.id != null) m.set(x.id, x); });
+  return m;
+}
+
+function normalizarVentas(arr) {
+  arr.forEach(v => {
+    if (!v.pagos) v.pagos = [];
+    if (!v.gestiones) v.gestiones = [];
+    if (!v.productos) {
+      v.productos = v.producto ? [{producto: v.producto, cantidad: v.cantidad != null ? v.cantidad : null}] : [];
+      delete v.producto;
+      delete v.cantidad;
+    }
+  });
+  return arr;
+}
+function normalizarClientes(arr) {
+  arr.forEach(c => {
+    if (c.saldo_favor == null) c.saldo_favor = 0;
+    if (!c.movimientos_saldo) c.movimientos_saldo = [];
+    if (!c.bitacora_ventas) c.bitacora_ventas = [];
+  });
+  return arr;
+}
+function normalizarEgresos(arr) {
+  arr.forEach(e => {
+    if (e.moneda === undefined) e.moneda = 'ARS';
+    if (e.categoria === undefined) e.categoria = '';
+    if (e.recurrente === undefined) e.recurrente = false;
+  });
+  return arr;
+}
+
+// Qué colecciones se guardan con este mecanismo y cómo se describen en el historial
+const COLECCIONES = {
+  ventas: {
+    get: () => ventas, set: (a) => { ventas = normalizarVentas(a); },
+    entidad: 'Venta', auditar: true,
+    desc: (x) => `Fact. ${x.factura || '—'} — ${x.cliente || '—'} (${formatMonto(Number(x.monto) || 0)})`
+  },
+  clientes: {
+    get: () => clientes, set: (a) => { clientes = normalizarClientes(a); },
+    entidad: 'Cliente', auditar: true,
+    desc: (x) => x.nombre || '—'
+  },
+  productos: {
+    get: () => productos, set: (a) => { productos = a; },
+    entidad: 'Producto', auditar: true,
+    desc: (x) => x.nombre || '—'
+  },
+  pedidos_pendientes: {
+    get: () => pedidosPendientes, set: (a) => { pedidosPendientes = a; migrarPedidosPendientes(); },
+    entidad: 'Pedido', auditar: true,
+    desc: (x) => `Pedido${x.numero ? ' N° ' + x.numero : ''} — ${x.cliente || '—'}`
+  },
+  egresos: {
+    get: () => egresos, set: (a) => { egresos = normalizarEgresos(a); },
+    entidad: 'Egreso', auditar: true,
+    desc: (x) => `${x.concepto || '—'} (${x.moneda === 'USD' ? 'US$ ' + x.monto : formatMonto(Number(x.monto) || 0)})`
+  },
+  papelera: {
+    get: () => papelera, set: (a) => { papelera = a; },
+    entidad: 'Papelera', auditar: false, desc: () => ''
+  },
+  notificaciones: {
+    get: () => notificaciones, set: (a) => { notificaciones = a; },
+    entidad: 'Notificación', auditar: false, desc: () => ''
+  }
+};
+
+function valorParaHistorial(v) {
+  if (v === undefined || v === null) return '';
+  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  return s.length > 1500 ? s.slice(0, 1500) + '…' : s;
+}
+
+// undefined / null / false / '' / [] cuentan como "vacío": pasar de uno a otro no es un cambio real
+function esVacio(v) {
+  return v === undefined || v === null || v === false || v === '' || (Array.isArray(v) && v.length === 0);
+}
+
+function camposCambiados(antes, despues) {
+  const a = sinMeta(antes || {});
+  const d = sinMeta(despues || {});
+  const claves = new Set([...Object.keys(a), ...Object.keys(d)]);
+  const lista = [];
+  claves.forEach(k => {
+    if (esVacio(a[k]) && esVacio(d[k])) return;
+    if (estable(a[k]) !== estable(d[k])) {
+      lista.push({campo: k, antes: valorParaHistorial(a[k]), despues: valorParaHistorial(d[k])});
+    }
+  });
+  return lista;
+}
+
+function etiquetaPorDefecto(tipo, entidad) {
+  const e = entidad.toLowerCase();
+  if (tipo === 'alta') return `Creó ${e}`;
+  if (tipo === 'baja') return `Eliminó ${e}`;
+  return `Modificó ${e}`;
+}
+
+async function registrarAuditoria(entrada) {
+  if (!window.storage || typeof window.storage.auditar !== 'function') return;
+  const base = {
+    ts: Date.now(),
+    fecha: new Date().toISOString(),
+    uid: usuarioActual ? usuarioActual.uid : '',
+    usuario: usuarioActual ? usuarioActual.nombre : 'desconocido',
+    email: usuarioActual ? usuarioActual.email : ''
+  };
+  try {
+    await window.storage.auditar(Object.assign(base, entrada));
+  } catch (e) {
+    console.warn('No se pudo registrar la auditoría:', e);
+  }
+}
+
+/**
+ * Guarda una colección (ventas, clientes, etc.) sin pisar cambios ajenos.
+ * opciones.etiqueta  → texto de la acción para el historial (ej. "Registró pago")
+ * opciones.sinAuditoria → no registra cada cambio (lo usa la importación de backup)
+ */
+async function guardarColeccion(key, opciones = {}) {
+  const cfg = COLECCIONES[key];
+  if (!cfg || !window.storage) return false;
+  const local = cfg.get();
+  const baseArr = parseSeguro(baseRemota[key]);
+  const baseMap = mapaPorId(baseArr);
+  const localMap = mapaPorId(local);
+  const ahora = new Date().toISOString();
+  const quien = usuarioActual ? usuarioActual.nombre : 'desconocido';
+
+  // 1) Qué cambió esta persona respecto de lo último que vio del servidor
+  const cambios = [];
+  local.forEach(it => {
+    if (!it || it.id == null) return;
+    const b = baseMap.get(it.id);
+    if (!b) {
+      if (cfg.auditar) {
+        if (!it.creado_por) { it.creado_por = quien; it.creado_en = ahora; }
+        it.modificado_por = quien; it.modificado_en = ahora;
+      }
+      cambios.push({tipo: 'alta', id: it.id, despues: it});
+    } else if (camposCambiados(b, it).length > 0) {
+      if (cfg.auditar) { it.modificado_por = quien; it.modificado_en = ahora; }
+      cambios.push({tipo: 'modificacion', id: it.id, antes: b, despues: it});
+    }
+  });
+  baseArr.forEach(b => {
+    if (b && b.id != null && !localMap.has(b.id)) cambios.push({tipo: 'baja', id: b.id, antes: b});
+  });
+  if (cambios.length === 0) return true;
+
+  // 2) Aplicarlo sobre el valor ACTUAL del servidor (si alguien guardó en el medio, se fusiona)
+  let conflictos = [];
+  let res;
+  try {
+    res = await window.storage.transaction(key, (actualStr) => {
+      conflictos = [];
+      const remotoArr = parseSeguro(actualStr);
+      if (estable(remotoArr) === estable(baseArr)) {
+        return JSON.stringify(local);
+      }
+      const remMap = mapaPorId(remotoArr);
+      const out = remotoArr.slice();
+      cambios.forEach(c => {
+        const idx = out.findIndex(x => x && x.id === c.id);
+        if (c.tipo === 'baja') {
+          if (idx >= 0) out.splice(idx, 1);
+          return;
+        }
+        if (c.tipo === 'modificacion') {
+          const r = remMap.get(c.id);
+          if (!r) {
+            // Otra persona lo eliminó mientras tanto: no se resucita
+            conflictos.push({id: c.id, motivo: 'otro usuario lo había eliminado; este cambio no se aplicó', item: c.despues});
+            return;
+          }
+          if (estable(sinMeta(r)) !== estable(sinMeta(c.antes))) {
+            // Los dos lo modificaron: se parte de la versión del servidor y se aplican
+            // solo los campos que cambió esta persona. Conflicto real = mismo campo.
+            const mios = camposCambiados(c.antes, c.despues).map(x => x.campo);
+            const deOtro = camposCambiados(c.antes, r).map(x => x.campo);
+            const choques = mios.filter(k => deOtro.includes(k));
+            const fusion = Object.assign({}, r);
+            mios.forEach(k => { fusion[k] = c.despues[k]; });
+            fusion.modificado_por = quien;
+            fusion.modificado_en = ahora;
+            if (choques.length) {
+              const nombres = choques.map(k => (typeof NOMBRES_CAMPOS !== 'undefined' && NOMBRES_CAMPOS[k]) || k).join(', ');
+              conflictos.push({id: c.id, motivo: `${r.modificado_por || 'otro usuario'} cambió lo mismo al mismo tiempo (${nombres}); quedó lo cargado por ${quien}`, item: fusion});
+            }
+            if (idx >= 0) out[idx] = fusion; else out.push(fusion);
+            return;
+          }
+        }
+        if (idx >= 0) out[idx] = c.despues; else out.push(c.despues);
+      });
+      return JSON.stringify(out);
+    });
+  } catch (e) {
+    console.error('Error guardando ' + key, e);
+    mostrarAviso('No se pudo guardar. Revisá la conexión y probá de nuevo.', 'error');
+    return false;
+  }
+  if (!res || !res.committed) {
+    mostrarAviso('No se pudo guardar. Probá de nuevo.', 'error');
+    return false;
+  }
+
+  // 3) Quedarse con lo que efectivamente quedó guardado
+  const valorFinal = typeof res.value === 'string' ? res.value : JSON.stringify(res.value || []);
+  baseRemota[key] = valorFinal;
+  cfg.set(parseSeguro(valorFinal));
+
+  conflictos.forEach(c => {
+    mostrarAviso(`⚠️ ${cfg.desc(c.item)}: ${c.motivo}.`, 'error', true);
+  });
+
+  // 4) Historial
+  if (cfg.auditar && !opciones.sinAuditoria) {
+    const promesas = cambios
+      .filter(c => !(c.tipo === 'modificacion' && conflictos.some(x => x.id === c.id && x.motivo.startsWith('otro usuario lo había eliminado'))))
+      .map(c => {
+        const item = c.despues || c.antes;
+        const entrada = {
+          coleccion: key,
+          entidad: cfg.entidad,
+          entidad_id: String(c.id),
+          tipo: c.tipo,
+          accion: opciones.etiqueta || etiquetaPorDefecto(c.tipo, cfg.entidad),
+          descripcion: cfg.desc(item)
+        };
+        if (c.tipo === 'modificacion') entrada.cambios = camposCambiados(c.antes, c.despues);
+        if (c.tipo === 'baja') entrada.registro_eliminado = valorParaHistorial(sinMeta(c.antes));
+        const conf = conflictos.find(x => x.id === c.id);
+        if (conf) entrada.conflicto = conf.motivo;
+        return registrarAuditoria(entrada);
+      });
+    await Promise.all(promesas);
+  }
+  return true;
+}
+
+function ultimaModHTML(x) {
+  if (!x || !x.modificado_por) return '';
+  const cuando = x.modificado_en ? formatFechaHora(x.modificado_en) : '';
+  const creado = x.creado_por && x.creado_por !== x.modificado_por ? ` · cargado por ${escapeHtml(x.creado_por)}` : '';
+  return `<div class="ultima-mod">✎ Últ. cambio: <b>${escapeHtml(x.modificado_por)}</b>${cuando ? ' · ' + cuando : ''}${creado}</div>`;
+}
 
 function mostrarAviso(mensaje, tipo, guardar) {
   const toast = document.createElement('div');
@@ -2700,6 +3165,7 @@ let notificaciones = [];
 async function cargarNotificaciones() {
   try {
     const result = await window.storage.get('notificaciones', false);
+    baseRemota.notificaciones = result ? result.value : null;
     notificaciones = result ? JSON.parse(result.value) : [];
   } catch (e) {
     notificaciones = [];
@@ -2709,7 +3175,7 @@ async function cargarNotificaciones() {
 
 async function guardarNotificacionesEnStorage() {
   try {
-    await window.storage.set('notificaciones', JSON.stringify(notificaciones), false);
+    await guardarColeccion('notificaciones');
   } catch (e) { /* noop */ }
 }
 
@@ -2842,6 +3308,18 @@ function montoPagado(v) {
   return (v.pagos || []).reduce((s,p) => s + Number(p.monto), 0);
 }
 
+// Fecha en que la factura quedó efectivamente cobrada: la del último pago que la
+// completó (para cheques diferidos, la fecha de depósito). Si no hay pagos con
+// fecha (datos viejos), se usa la fecha_pago guardada.
+function fechaPagoEfectiva(v) {
+  let max = null;
+  (v.pagos || []).forEach(p => {
+    const f = p.fecha_cobro || p.fecha;
+    if (f && (!max || f > max)) max = f;
+  });
+  return max || v.fecha_pago || null;
+}
+
 function saldoPendiente(v) {
   if (v.estado === 'pagado') return 0;
   const saldo = Number(v.monto) - montoPagado(v);
@@ -2851,19 +3329,12 @@ function saldoPendiente(v) {
 async function cargarVentas() {
   try {
     const result = await window.storage.get('ventas', false);
+    baseRemota.ventas = result ? result.value : null;
     ventas = result ? JSON.parse(result.value) : [];
   } catch (e) {
     ventas = [];
   }
-  ventas.forEach(v => {
-    if (!v.pagos) v.pagos = [];
-    if (!v.gestiones) v.gestiones = [];
-    if (!v.productos) {
-      v.productos = v.producto ? [{producto: v.producto, cantidad: v.cantidad != null ? v.cantidad : null}] : [];
-      delete v.producto;
-      delete v.cantidad;
-    }
-  });
+  normalizarVentas(ventas);
   render();
   avisarVencimientosHoy();
   avisarClientesMorososCercanos();
@@ -2939,17 +3410,14 @@ async function avisarChequesPorDepositarManana() {
   }
 }
 
-async function guardarEnStorage() {
-  try {
-    await window.storage.set('ventas', JSON.stringify(ventas), false);
-  } catch (e) {
-    mostrarAviso('No se pudo guardar. Probá de nuevo.', 'error');
-  }
+async function guardarEnStorage(etiqueta, opciones) {
+  return guardarColeccion('ventas', Object.assign({etiqueta}, opciones || {}));
 }
 
 async function cargarPapelera() {
   try {
     const result = await window.storage.get('papelera', false);
+    baseRemota.papelera = result ? result.value : null;
     papelera = result ? JSON.parse(result.value) : [];
   } catch (e) {
     papelera = [];
@@ -2962,7 +3430,7 @@ async function cargarPapelera() {
 
 async function guardarPapeleraEnStorage() {
   try {
-    await window.storage.set('papelera', JSON.stringify(papelera), false);
+    await guardarColeccion('papelera');
   } catch (e) { /* noop */ }
 }
 
@@ -2971,7 +3439,8 @@ async function enviarAPapelera(tipo, item) {
     id: 'pap_' + Date.now() + '_' + Math.random().toString(36).slice(2,6),
     tipo,
     item,
-    eliminadoEn: Date.now()
+    eliminadoEn: Date.now(),
+    eliminadoPor: usuarioActual ? usuarioActual.nombre : ''
   });
   await guardarPapeleraEnStorage();
 }
@@ -2982,13 +3451,13 @@ async function restaurarDePapelera(papeleraId) {
 
   if (entrada.tipo === 'venta') {
     ventas.push(entrada.item);
-    await guardarEnStorage();
+    await guardarEnStorage('Restauró venta desde la papelera');
   } else if (entrada.tipo === 'cliente') {
     clientes.push(entrada.item);
-    await guardarClientesEnStorage();
+    await guardarClientesEnStorage('Restauró cliente desde la papelera');
   } else if (entrada.tipo === 'producto') {
     productos.push(entrada.item);
-    await guardarProductosEnStorage();
+    await guardarProductosEnStorage('Restauró producto desde la papelera');
   }
 
   papelera = papelera.filter(p => p.id !== papeleraId);
@@ -3024,7 +3493,7 @@ function renderPapelera() {
         <div>
           <span class="badge normal" style="font-size:10.5px;">${etiquetaTipoPapelera(p.tipo)}</span>
           <span class="papelera-item-nombre">${escapeHtml(nombrePapeleraItem(p))}</span>
-          <div class="papelera-item-sub">Eliminado el ${formatFechaObj(new Date(p.eliminadoEn))} · se borra en ${diasRestantes} día${diasRestantes===1?'':'s'}</div>
+          <div class="papelera-item-sub">Eliminado el ${formatFechaObj(new Date(p.eliminadoEn))}${p.eliminadoPor ? ' por ' + escapeHtml(p.eliminadoPor) : ''} · se borra en ${diasRestantes} día${diasRestantes===1?'':'s'}</div>
         </div>
         <button class="ghost" onclick="restaurarDePapelera('${p.id}')">↩ Restaurar</button>
       </div>`;
@@ -3055,7 +3524,8 @@ function estadoDe(venta) {
 
 function badgeTexto(venta) {
   if (venta.estado === 'pagado') {
-    return 'Pagada' + (venta.fecha_pago ? ' el ' + formatFecha(venta.fecha_pago) : '');
+    const fp = fechaPagoEfectiva(venta);
+    return 'Pagada' + (fp ? ' el ' + formatFecha(fp) : '');
   }
   const dias = diasHasta(venta.fecha_vencimiento);
   if (dias < 0) return `Vencida hace ${Math.abs(dias)} día${Math.abs(dias)===1?'':'s'}`;
@@ -3168,6 +3638,7 @@ function filaHTML(v) {
         </div>
         ${v.notas ? `<div class="nota">📝 ${escapeHtml(v.notas)}</div>` : ''}
         ${noPagada && pagado > 0 ? `<div class="pagos-info">💰 Cobrado ${formatMonto(pagado)} de ${formatMonto(v.monto)} — saldo ${formatMonto(saldo)}</div>` : ''}
+        ${ultimaModHTML(v)}
       </div>
       <div class="row-side">
         <span class="monto">${formatMonto(noPagada ? saldo : v.monto)}</span>
@@ -3177,6 +3648,7 @@ function filaHTML(v) {
           ${noPagada ? `<button class="iconbtn" onclick="abrirFormularioPago('${v.id}')">+ Pago</button>` : ''}
           ${noPagada ? `<button class="iconbtn" onclick="marcarPagado('${v.id}')">Marcar pagada</button>` : ''}
           <button class="iconbtn" onclick="editarVenta('${v.id}')">Editar</button>
+          <button class="iconbtn" onclick="verHistorialDe('${v.id}')" title="Ver quién hizo cambios en esta factura">🕘</button>
           <button class="iconbtn danger" onclick="eliminarVenta('${v.id}')">Eliminar</button>
         </div>
       </div>
@@ -3369,7 +3841,7 @@ async function reconciliarPedidosVinculados() {
     }
   });
 
-  await guardarPedidosPendientesEnStorage();
+  await guardarPedidosPendientesEnStorage('Descontó lo facturado del pedido (al cargar la venta)');
 }
 
 let itemsProductosFormPedido = [];
@@ -3488,7 +3960,7 @@ async function guardarPedido() {
     });
   }
 
-  await guardarPedidosPendientesEnStorage();
+  await guardarPedidosPendientesEnStorage(editandoPedidoId ? 'Editó pedido' : 'Cargó pedido');
   cerrarFormularioPedido();
   refreshTodasLasVistas();
 }
@@ -3497,7 +3969,7 @@ async function eliminarPedido(id) {
   const ok = await confirmarAccion('¿Eliminar este pedido? No se puede deshacer.');
   if (!ok) return;
   pedidosPendientes = pedidosPendientes.filter(x => x.id !== id);
-  await guardarPedidosPendientesEnStorage();
+  await guardarPedidosPendientesEnStorage('Eliminó pedido');
   refreshTodasLasVistas();
 }
 
@@ -3520,9 +3992,11 @@ function pedidoCardHTML(p) {
         ${p.condicion || p.metodo ? `<span>${escapeHtml(p.condicion || '')}${p.condicion && p.metodo ? ' · ' : ''}${escapeHtml(p.metodo || '')}</span>` : ''}
       </div>
       ${p.notas ? `<div class="nota">📝 ${escapeHtml(p.notas)}</div>` : ''}
+      ${ultimaModHTML(p)}
       <div class="row-actions" style="margin-top:8px;">
         ${!p.facturado ? `<button class="iconbtn" onclick="marcarPedidoFacturado('${p.id}')">Marcar como facturado</button>` : ''}
         <button class="iconbtn" onclick="editarPedido('${p.id}')">Editar</button>
+        <button class="iconbtn" onclick="verHistorialDe('${p.id}')" title="Ver quién hizo cambios en este pedido">🕘</button>
         <button class="iconbtn danger" onclick="eliminarPedido('${p.id}')">Eliminar</button>
       </div>
     </div>`;
@@ -3546,23 +4020,8 @@ function pedidosFiltrados() {
   return lista;
 }
 
-function renderTotalPedidos(mostrados) {
-  const el = $('totalPedidos');
-  if (!el) return;
-  const todos = pedidosPendientes;
-  const pend = todos.filter(p => !p.facturado);
-  const lista = (mostrados == null) ? todos : pedidosFiltrados();
-  const n = lista.length;
-  const items = lista.reduce((s, p) => s + cantidadTotalPedido(p), 0);
-  const itemsPend = pend.reduce((s, p) => s + cantidadTotalPedido(p), 0);
-  const fmt = (x) => Number(x).toLocaleString('es-AR');
-  el.innerHTML = `<b>Total:</b> ${n} pedido${n === 1 ? '' : 's'} · <b>${fmt(items)}</b> ítems pedidos` +
-    `<span style="color:var(--text-muted);font-size:12.5px;"> &nbsp;·&nbsp; pendientes de facturar: ${pend.length} pedido${pend.length === 1 ? '' : 's'} / ${fmt(itemsPend)} ítems</span>`;
-}
-
 function renderPedidos() {
   if (pedidosPendientes.length === 0) {
-    renderTotalPedidos(0);
     $('contenidoPedidos').innerHTML = `
       <div class="empty">
         <h3>Todavía no cargaste ningún pedido</h3>
@@ -3572,7 +4031,6 @@ function renderPedidos() {
     return;
   }
   const lista = pedidosFiltrados();
-  renderTotalPedidos(lista.length);
   if (lista.length === 0) {
     $('contenidoPedidos').innerHTML = `<div class="empty"><h3>No hay resultados</h3></div>`;
     return;
@@ -3585,7 +4043,7 @@ async function marcarPedidoFacturado(id) {
   if (!p) return;
   p.facturado = true;
   p.fecha_facturado = toISODate(new Date());
-  await guardarPedidosPendientesEnStorage();
+  await guardarPedidosPendientesEnStorage('Marcó pedido como facturado');
   refreshTodasLasVistas();
 }
 
@@ -3698,7 +4156,8 @@ async function guardarVenta() {
     });
   }
 
-  await guardarEnStorage();
+  const okGuardado = await guardarEnStorage(esNueva ? 'Cargó venta' : 'Editó venta');
+  if (!okGuardado) return;
   if (esNueva) await reconciliarPedidosVinculados();
   actualizarDatalistProductos();
   cerrarFormulario();
@@ -3714,7 +4173,7 @@ async function marcarPagado(id) {
   v.pagos.push({monto: saldo, fecha: toISODate(new Date()), nota: 'Pago total'});
   v.estado = 'pagado';
   v.fecha_pago = toISODate(new Date());
-  await guardarEnStorage();
+  await guardarEnStorage('Marcó factura como pagada (pago total hoy)');
   refreshTodasLasVistas();
 }
 
@@ -3724,7 +4183,7 @@ async function eliminarVenta(id) {
   const item = ventas.find(x => x.id === id);
   if (item) await enviarAPapelera('venta', item);
   ventas = ventas.filter(x => x.id !== id);
-  await guardarEnStorage();
+  await guardarEnStorage('Eliminó venta (enviada a la papelera)');
   refreshTodasLasVistas();
 }
 
@@ -3994,13 +4453,14 @@ async function guardarPago() {
     const pagadoTotal = montoPagado(v);
     if (pagadoTotal >= Number(v.monto) - 0.01) {
       v.estado = 'pagado';
-      v.fecha_pago = toISODate(new Date());
+      v.fecha_pago = fechaPagoEfectiva(v) || toISODate(new Date());
     } else if (pagadoTotal > 0) {
       v.estado = 'parcial';
     }
   }
 
-  await guardarEnStorage();
+  const okGuardado = await guardarEnStorage(`Registró pago de ${formatMonto(totalChunks)}`);
+  if (!okGuardado) return;
 
   if (usadoDeSaldoFavor > 0.01) {
     await ajustarSaldoFavor(nombre, -usadoDeSaldoFavor, 'Usado como pago de factura(s)', toISODate(new Date()));
@@ -4365,6 +4825,9 @@ $('tabs').addEventListener('click', (e) => {
   $('viewBitacoraVentas').style.display = tab === 'bitacoraventas' ? '' : 'none';
   $('viewPedidos').style.display = tab === 'pedidos' ? '' : 'none';
   $('viewFlujoCaja').style.display = tab === 'flujocaja' ? '' : 'none';
+  $('viewHistorial').style.display = tab === 'historial' ? '' : 'none';
+  if (tab !== 'historial' && historialFiltroId) { historialFiltroId = null; historialFiltroIdLabel = ''; }
+  if (tab === 'historial') cargarHistorial();
   if (tab === 'revision') renderRevision();
   if (tab === 'calendario') renderCalendario();
   if (tab === 'deudores') renderDeudores();
@@ -4570,11 +5033,12 @@ function exportarRevisionPDF() {
   const itemsPendientes = totalItemsPedidosPendientes();
   const proyeccion = gestionMes.itemsVendidos + itemsPendientes;
   const diferencia = objetivoMensual ? Math.round(proyeccion - objetivoMensual) : null;
-  const pedidosPendientesHTML = pedidosPendientes.map(p => `
+  const pedidosSinFacturar = pedidosPendientes.filter(p => !p.facturado);
+  const pedidosPendientesHTML = pedidosSinFacturar.map(p => `
     <tr>
-      <td>${escapeHtml(p.cliente || '—')}</td>
-      <td>${p.cantidad}</td>
-      <td>${escapeHtml(p.nota || '—')}</td>
+      <td>${escapeHtml(p.cliente || '—')}${p.numero ? ' (N° ' + escapeHtml(p.numero) + ')' : ''}</td>
+      <td>${cantidadTotalPedido(p)} — ${escapeHtml(productosResumen(p))}</td>
+      <td>${escapeHtml(p.notas || '—')}</td>
       <td>${formatFecha(p.fecha)}</td>
     </tr>`).join('');
 
@@ -4640,10 +5104,10 @@ function exportarRevisionPDF() {
       </tbody>
     </table>
 
-    ${pedidosPendientes.length > 0 ? `
+    ${pedidosSinFacturar.length > 0 ? `
     <p style="font-family:var(--font-body);font-weight:700;font-size:13px;margin-top:20px;">Pedidos pendientes de facturar (detalle)</p>
     <table class="print-table">
-      <thead><tr><th>Cliente</th><th>Cantidad</th><th>Nota</th><th>Cargado el</th></tr></thead>
+      <thead><tr><th>Cliente</th><th>Ítems — productos</th><th>Notas</th><th>Pedido del</th></tr></thead>
       <tbody>${pedidosPendientesHTML}</tbody>
     </table>` : ''}
 
@@ -4848,42 +5312,30 @@ function importarBackup(file) {
     const listaEgresos = Array.isArray(data.egresos) ? data.egresos : [];
     const ok = await confirmarAccion(`Este archivo tiene ${lista.length} venta(s), ${listaClientes.length} cliente(s), ${listaProductos.length} producto(s), ${listaPedidosPendientes.length} pedido(s) pendiente(s) y ${listaEgresos.length} egreso(s). Esto va a REEMPLAZAR todos los datos actuales de la app. ¿Continuar?`);
     if (!ok) return;
-    ventas = lista;
-    ventas.forEach(v => {
-      if (!v.pagos) v.pagos = [];
-      if (!v.gestiones) v.gestiones = [];
-      if (!v.productos) {
-        v.productos = v.producto ? [{producto: v.producto, cantidad: v.cantidad != null ? v.cantidad : null}] : [];
-        delete v.producto;
-        delete v.cantidad;
-      }
-    });
-    clientes = listaClientes;
-    clientes.forEach(c => {
-      if (c.saldo_favor == null) c.saldo_favor = 0;
-      if (!c.movimientos_saldo) c.movimientos_saldo = [];
-      if (!c.bitacora_ventas) c.bitacora_ventas = [];
-    });
+    ventas = normalizarVentas(lista);
+    clientes = normalizarClientes(listaClientes);
     productos = listaProductos;
     pedidosPendientes = listaPedidosPendientes;
-    egresos = listaEgresos;
-    egresos.forEach(e => {
-      if (e.moneda === undefined) e.moneda = 'ARS';
-      if (e.categoria === undefined) e.categoria = '';
-      if (e.recurrente === undefined) e.recurrente = false;
-    });
+    migrarPedidosPendientes();
+    egresos = normalizarEgresos(listaEgresos);
     if (data.flujo_config) {
       flujoConfig = Object.assign({saldo_ars: 0, saldo_usd: 0, saldo_fecha: null, nomina_monto: 0, nomina_fecha: null, deuda_total: 0}, data.flujo_config);
     }
     if (Array.isArray(data.papelera)) papelera = data.papelera;
     if (data.objetivo_mensual_items != null) objetivoMensual = Number(data.objetivo_mensual_items) || 0;
-    await guardarEnStorage();
-    await guardarClientesEnStorage();
-    await guardarProductosEnStorage();
-    await guardarPedidosPendientesEnStorage();
+    const sinDetalle = {sinAuditoria: true};
+    await guardarEnStorage(null, sinDetalle);
+    await guardarClientesEnStorage(null, sinDetalle);
+    await guardarProductosEnStorage(null, sinDetalle);
+    await guardarPedidosPendientesEnStorage(null, sinDetalle);
     await guardarPapeleraEnStorage();
-    await guardarEgresosEnStorage();
+    await guardarEgresosEnStorage(null, sinDetalle);
     await guardarFlujoConfigEnStorage();
+    await registrarAuditoria({
+      coleccion: 'backup', entidad: 'Sistema', entidad_id: 'backup', tipo: 'modificacion',
+      accion: 'Importó un backup (reemplazó todos los datos)',
+      descripcion: `${file.name} — ${lista.length} ventas, ${listaClientes.length} clientes, ${listaProductos.length} productos, ${listaPedidosPendientes.length} pedidos, ${listaEgresos.length} egresos`
+    });
     if (data.objetivo_mensual_items != null) {
       try { await window.storage.set('objetivo_mensual_items', String(objetivoMensual), false); } catch (e) { /* noop */ }
     }
@@ -5026,7 +5478,7 @@ function deudorCardHTML(v, mapMorosidad) {
     ? gestiones.map(g => `
       <div class="gestion-item">
         <span class="gestion-fecha">${formatFecha(g.fecha)}</span>
-        <span class="gestion-texto">${escapeHtml(g.texto)}</span>
+        <span class="gestion-texto">${escapeHtml(g.texto)}${g.usuario ? ` <span style="color:var(--text-muted);font-size:11px;">— ${escapeHtml(g.usuario)}</span>` : ''}</span>
         <button class="gestion-del" onclick="eliminarGestion('${v.id}','${g.id}')" title="Eliminar esta gestión">✕</button>
       </div>`).join('')
     : `<div class="gestion-vacio">Todavía no registraste ninguna gestión de cobro.</div>`;
@@ -5068,9 +5520,10 @@ async function agregarGestion(id) {
   v.gestiones.push({
     id: 'g_' + Date.now() + '_' + Math.random().toString(36).slice(2,5),
     fecha,
-    texto
+    texto,
+    usuario: usuarioActual ? usuarioActual.nombre : ''
   });
-  await guardarEnStorage();
+  await guardarEnStorage('Agregó gestión de cobro: ' + truncarTexto(texto, 80));
   renderDeudores();
 }
 
@@ -5078,32 +5531,25 @@ async function eliminarGestion(ventaId, gestionId) {
   const v = ventas.find(x => x.id === ventaId);
   if (!v) return;
   v.gestiones = (v.gestiones || []).filter(g => g.id !== gestionId);
-  await guardarEnStorage();
+  await guardarEnStorage('Borró una gestión de cobro');
   renderDeudores();
 }
 
 async function cargarClientes() {
   try {
     const result = await window.storage.get('clientes', false);
+    baseRemota.clientes = result ? result.value : null;
     clientes = result ? JSON.parse(result.value) : [];
   } catch (e) {
     clientes = [];
   }
-  clientes.forEach(c => {
-    if (c.saldo_favor == null) c.saldo_favor = 0;
-    if (!c.movimientos_saldo) c.movimientos_saldo = [];
-    if (!c.bitacora_ventas) c.bitacora_ventas = [];
-  });
+  normalizarClientes(clientes);
   actualizarDatalistClientes();
   if ($('viewClientes').style.display !== 'none') renderClientes();
 }
 
-async function guardarClientesEnStorage() {
-  try {
-    await window.storage.set('clientes', JSON.stringify(clientes), false);
-  } catch (e) {
-    mostrarAviso('No se pudo guardar la ficha del cliente. Probá de nuevo.', 'error');
-  }
+async function guardarClientesEnStorage(etiqueta, opciones) {
+  return guardarColeccion('clientes', Object.assign({etiqueta}, opciones || {}));
 }
 
 async function ajustarSaldoFavor(nombreCliente, delta, motivo, fecha) {
@@ -5123,8 +5569,8 @@ async function ajustarSaldoFavor(nombreCliente, delta, motivo, fecha) {
   if (!c.bitacora_ventas) c.bitacora_ventas = [];
   c.saldo_favor = Math.round((c.saldo_favor + delta) * 100) / 100;
   if (c.saldo_favor < 0) c.saldo_favor = 0;
-  c.movimientos_saldo.unshift({fecha, monto: delta, motivo});
-  await guardarClientesEnStorage();
+  c.movimientos_saldo.unshift({fecha, monto: delta, motivo, usuario: usuarioActual ? usuarioActual.nombre : ''});
+  await guardarClientesEnStorage(`Saldo a favor ${delta >= 0 ? '+' : '−'}${formatMonto(Math.abs(delta))} (${motivo})`);
   actualizarDatalistClientes();
 }
 
@@ -5161,10 +5607,18 @@ async function guardarObjetivoMensual() {
     mostrarAviso('Ingresá un objetivo válido (número mayor o igual a 0).', 'error');
     return;
   }
+  const anterior = objetivoMensual;
   objetivoMensual = val;
   try {
     await window.storage.set('objetivo_mensual_items', String(val), false);
   } catch (e) { /* noop */ }
+  if (anterior !== val) {
+    await registrarAuditoria({
+      coleccion: 'objetivo_mensual_items', entidad: 'Configuración', entidad_id: 'objetivo_mensual', tipo: 'modificacion',
+      accion: 'Cambió el objetivo mensual', descripcion: `Objetivo mensual: ${anterior || 0} → ${val} ítems`,
+      cambios: [{campo: 'objetivo_mensual', antes: String(anterior || 0), despues: String(val)}]
+    });
+  }
   mostrarAviso('Objetivo mensual actualizado.', null, true);
   renderGestionVentas();
   renderDashboard();
@@ -5175,6 +5629,7 @@ let pedidosPendientes = [];
 async function cargarPedidosPendientes() {
   try {
     const result = await window.storage.get('pedidos_pendientes', false);
+    baseRemota.pedidos_pendientes = result ? result.value : null;
     pedidosPendientes = result ? JSON.parse(result.value) : [];
   } catch (e) {
     pedidosPendientes = [];
@@ -5198,12 +5653,8 @@ function migrarPedidosPendientes() {
   });
 }
 
-async function guardarPedidosPendientesEnStorage() {
-  try {
-    await window.storage.set('pedidos_pendientes', JSON.stringify(pedidosPendientes), false);
-  } catch (e) {
-    mostrarAviso('No se pudo guardar el pedido pendiente. Probá de nuevo.', 'error');
-  }
+async function guardarPedidosPendientesEnStorage(etiqueta, opciones) {
+  return guardarColeccion('pedidos_pendientes', Object.assign({etiqueta}, opciones || {}));
 }
 
 function totalItemsPedidosPendientes() {
@@ -5223,23 +5674,16 @@ let fcHorizonteDiasEsc = 60;
 async function cargarEgresos() {
   try {
     const result = await window.storage.get('egresos', false);
+    baseRemota.egresos = result ? result.value : null;
     egresos = result ? JSON.parse(result.value) : [];
   } catch (e) {
     egresos = [];
   }
-  egresos.forEach(e => {
-    if (e.moneda === undefined) e.moneda = 'ARS';
-    if (e.categoria === undefined) e.categoria = '';
-    if (e.recurrente === undefined) e.recurrente = false;
-  });
+  normalizarEgresos(egresos);
 }
 
-async function guardarEgresosEnStorage() {
-  try {
-    await window.storage.set('egresos', JSON.stringify(egresos), false);
-  } catch (e) {
-    mostrarAviso('No se pudo guardar el egreso. Probá de nuevo.', 'error');
-  }
+async function guardarEgresosEnStorage(etiqueta, opciones) {
+  return guardarColeccion('egresos', Object.assign({etiqueta}, opciones || {}));
 }
 
 async function cargarFlujoConfig() {
@@ -5311,6 +5755,7 @@ function egresoCardHTML(e) {
         <span>Fecha: ${formatFecha(e.fecha)}</span>
         <span>Moneda: ${escapeHtml(e.moneda)}</span>
       </div>
+      ${ultimaModHTML(e)}
       <div class="row-actions" style="margin-top:8px;">
         <button class="iconbtn" onclick="editarEgreso('${e.id}')">Editar</button>
         <button class="iconbtn danger" onclick="eliminarEgreso('${e.id}')">Eliminar</button>
@@ -5394,7 +5839,7 @@ async function guardarEgreso() {
     });
   }
 
-  await guardarEgresosEnStorage();
+  await guardarEgresosEnStorage(editandoEgresoId ? 'Editó egreso' : 'Cargó egreso');
   cerrarFormularioEgreso();
   renderFlujoCaja();
 }
@@ -5403,7 +5848,7 @@ async function eliminarEgreso(id) {
   const ok = await confirmarAccion('¿Eliminar este egreso?');
   if (!ok) return;
   egresos = egresos.filter(x => x.id !== id);
-  await guardarEgresosEnStorage();
+  await guardarEgresosEnStorage('Eliminó egreso');
   renderFlujoCaja();
 }
 
@@ -6503,6 +6948,7 @@ function renderFlujoCaja() {
 }
 
 async function guardarFlujoConfigDesdeForm() {
+  const antes = Object.assign({}, flujoConfig);
   flujoConfig.saldo_ars = parseFloat($('fc_saldo_ars').value) || 0;
   flujoConfig.saldo_usd = parseFloat($('fc_saldo_usd').value) || 0;
   flujoConfig.saldo_fecha = $('fc_saldo_fecha').value || null;
@@ -6510,6 +6956,13 @@ async function guardarFlujoConfigDesdeForm() {
   flujoConfig.nomina_monto = parseFloat($('fc_nomina_monto').value) || 0;
   flujoConfig.nomina_fecha = $('fc_nomina_fecha').value || null;
   await guardarFlujoConfigEnStorage();
+  const cambios = camposCambiados(antes, flujoConfig);
+  if (cambios.length) {
+    await registrarAuditoria({
+      coleccion: 'flujo_config', entidad: 'Configuración', entidad_id: 'flujo_config', tipo: 'modificacion',
+      accion: 'Modificó saldo / deuda / nómina del Flujo de Caja', descripcion: 'Configuración de Flujo de Caja', cambios
+    });
+  }
   mostrarAviso('Configuración de flujo de caja guardada.', null, true);
   renderFlujoCaja();
 }
@@ -6820,7 +7273,7 @@ function renderGestionVentas() {
     <div class="stat amber">
       <div class="label">Pedidos pendientes de facturar</div>
       <div class="value">${itemsPendientes}</div>
-      <div class="sub">${pedidosPendientes.length} pedido${pedidosPendientes.length===1?'':'s'} cargado${pedidosPendientes.length===1?'':'s'}</div>
+      <div class="sub">${pedidosPendientes.filter(p => !p.facturado).length} pedido${pedidosPendientes.filter(p => !p.facturado).length===1?'':'s'} sin facturar</div>
     </div>
     <div class="stat ${claseStat}">
       <div class="label">Proyección vs. objetivo</div>
@@ -6944,8 +7397,9 @@ function calcularMorosidad() {
   ventas.forEach(v => {
     if (!map[v.cliente]) map[v.cliente] = {sumAtraso: 0, cantidadPagadas: 0, conAtraso: 0, vencidasActuales: 0, sumAtrasoActual: 0, deudaActual: 0};
     const m = map[v.cliente];
-    if (v.estado === 'pagado' && v.fecha_pago) {
-      const atraso = Math.round((parseFecha(v.fecha_pago) - parseFecha(v.fecha_vencimiento)) / 86400000);
+    const fechaPagoReal = v.estado === 'pagado' ? fechaPagoEfectiva(v) : null;
+    if (v.estado === 'pagado' && fechaPagoReal) {
+      const atraso = Math.round((parseFecha(fechaPagoReal) - parseFecha(v.fecha_vencimiento)) / 86400000);
       m.sumAtraso += atraso;
       m.cantidadPagadas += 1;
       if (atraso > 0) m.conAtraso += 1;
@@ -7013,23 +7467,6 @@ function renderRankingMorosos() {
   }).join('');
 }
 
-function pedidosActualesDeCliente(nombre) {
-  const k = String(nombre || '').trim().toLowerCase();
-  return pedidosPendientes
-    .filter(p => !p.facturado && String(p.cliente || '').trim().toLowerCase() === k)
-    .sort((a, b) => parseFecha(a.fecha) - parseFecha(b.fecha));
-}
-
-function pedidosActualesHTML(c) {
-  const lista = pedidosActualesDeCliente(c.nombre);
-  if (!lista.length) return '';
-  const items = lista.reduce((s, p) => s + cantidadTotalPedido(p), 0);
-  return `<div class="cliente-pedidos">
-    <span class="cp-titulo" style="margin:0;">📦 Pedido actualmente:</span> <b>${items.toLocaleString('es-AR')} ítems</b>
-    <span class="cp-meta">(${lista.length} pedido${lista.length === 1 ? '' : 's'})</span>
-  </div>`;
-}
-
 function clienteCardHTML(c) {
   const stats = historicoPorCliente()[c.nombre] || {totalHistorico: 0, facturas: 0, ultimaCompra: null, debeActual: 0};
   const diasSinComprar = stats.ultimaCompra ? Math.round((hoy() - parseFecha(stats.ultimaCompra)) / 86400000) : null;
@@ -7047,6 +7484,7 @@ function clienteCardHTML(c) {
         </div>
         ${c.notas ? `<div class="cliente-notas">📝 ${escapeHtml(c.notas)}</div>` : ''}
         ${(c.condicion_habitual || c.metodo_habitual) ? `<div class="cliente-contacto">💳 ${escapeHtml([c.condicion_habitual, c.metodo_habitual].filter(Boolean).join(' · '))}</div>` : ''}
+        ${ultimaModHTML(c)}
       </div>
       <div class="cliente-stats">
         <div class="cliente-stat"><div class="label">Histórico</div><div class="value">${formatMonto(stats.totalHistorico)}</div></div>
@@ -7059,7 +7497,6 @@ function clienteCardHTML(c) {
           <button class="iconbtn danger" onclick="eliminarCliente('${c.id}')">Eliminar</button>
         </div>
       </div>
-      ${pedidosActualesHTML(c)}
     </div>`;
 }
 
@@ -7157,7 +7594,7 @@ async function guardarCliente() {
   } else {
     clientes.push({id: 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2,6), ...datos, movimientos_saldo: [], bitacora_ventas: []});
   }
-  await guardarClientesEnStorage();
+  await guardarClientesEnStorage(editandoClienteId ? 'Editó ficha de cliente' : 'Cargó cliente nuevo');
   cerrarFormularioCliente();
   renderClientes();
 }
@@ -7168,7 +7605,7 @@ async function eliminarCliente(id) {
   const item = clientes.find(x => x.id === id);
   if (item) await enviarAPapelera('cliente', item);
   clientes = clientes.filter(x => x.id !== id);
-  await guardarClientesEnStorage();
+  await guardarClientesEnStorage('Eliminó ficha de cliente (enviada a la papelera)');
   renderClientes();
 }
 
@@ -7291,7 +7728,7 @@ function renderBitacoraDetalle() {
     ? charlas.map(g => `
       <div class="gestion-item">
         <span class="gestion-fecha">${formatFecha(g.fecha)}</span>
-        <span class="gestion-texto">${escapeHtml(g.texto)}</span>
+        <span class="gestion-texto">${escapeHtml(g.texto)}${g.usuario ? ` <span style="color:var(--text-muted);font-size:11px;">— ${escapeHtml(g.usuario)}</span>` : ''}</span>
         <button class="gestion-del" onclick="eliminarBitacoraEntry('${g.id}')" title="Eliminar esta charla">✕</button>
       </div>`).join('')
     : `<div class="gestion-vacio">Todavía no cargaste ninguna charla con este cliente.</div>`;
@@ -7323,9 +7760,10 @@ async function agregarBitacoraEntry() {
   c.bitacora_ventas.push({
     id: 'bv_' + Date.now() + '_' + Math.random().toString(36).slice(2,5),
     fecha,
-    texto
+    texto,
+    usuario: usuarioActual ? usuarioActual.nombre : ''
   });
-  await guardarClientesEnStorage();
+  await guardarClientesEnStorage('Agregó charla comercial: ' + truncarTexto(texto, 80));
   renderBitacoraVentas();
 }
 
@@ -7333,7 +7771,7 @@ async function eliminarBitacoraEntry(entryId) {
   const c = clientes.find(x => x.id === clienteBitacoraSeleccionadoId);
   if (!c) return;
   c.bitacora_ventas = (c.bitacora_ventas || []).filter(g => g.id !== entryId);
-  await guardarClientesEnStorage();
+  await guardarClientesEnStorage('Borró una charla comercial');
   renderBitacoraVentas();
 }
 
@@ -7342,6 +7780,7 @@ $('buscadorBitacoraVentas').addEventListener('input', renderBitacoraVentas);
 async function cargarProductos() {
   try {
     const result = await window.storage.get('productos', false);
+    baseRemota.productos = result ? result.value : null;
     productos = result ? JSON.parse(result.value) : [];
   } catch (e) {
     productos = [];
@@ -7350,12 +7789,8 @@ async function cargarProductos() {
   if ($('viewProductos').style.display !== 'none') renderProductos();
 }
 
-async function guardarProductosEnStorage() {
-  try {
-    await window.storage.set('productos', JSON.stringify(productos), false);
-  } catch (e) {
-    mostrarAviso('No se pudo guardar el producto. Probá de nuevo.', 'error');
-  }
+async function guardarProductosEnStorage(etiqueta, opciones) {
+  return guardarColeccion('productos', Object.assign({etiqueta}, opciones || {}));
 }
 
 function actualizarDatalistProductos() {
@@ -7496,7 +7931,7 @@ async function guardarProducto() {
   } else {
     productos.push({id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2,6), ...datos});
   }
-  await guardarProductosEnStorage();
+  await guardarProductosEnStorage(editandoProductoId ? 'Editó producto' : 'Cargó producto nuevo');
   cerrarFormularioProducto();
   renderProductos();
 }
@@ -7507,7 +7942,7 @@ async function eliminarProducto(id) {
   const item = productos.find(x => x.id === id);
   if (item) await enviarAPapelera('producto', item);
   productos = productos.filter(x => x.id !== id);
-  await guardarProductosEnStorage();
+  await guardarProductosEnStorage('Eliminó producto (enviado a la papelera)');
   renderProductos();
 }
 
@@ -7526,73 +7961,29 @@ marcarCampoRequerido('ped_fecha');
 function activarSincronizacionEnVivo() {
   if (!window.storage || typeof window.storage.watch !== 'function') return;
 
-  window.storage.watch('ventas', (value) => {
-    if (value == null) return;
-    try {
-      const nuevas = JSON.parse(value);
-      nuevas.forEach(v => {
-        if (!v.pagos) v.pagos = [];
-        if (!v.gestiones) v.gestiones = [];
-        if (!v.productos) v.productos = v.producto ? [{producto: v.producto, cantidad: v.cantidad != null ? v.cantidad : null}] : [];
-      });
-      ventas = nuevas;
-      refreshTodasLasVistas();
-    } catch (e) { /* dato inválido, se ignora este cambio */ }
-  });
-
-  window.storage.watch('clientes', (value) => {
-    if (value == null) return;
-    try {
-      const nuevos = JSON.parse(value);
-      nuevos.forEach(c => {
-        if (c.saldo_favor == null) c.saldo_favor = 0;
-        if (!c.movimientos_saldo) c.movimientos_saldo = [];
-        if (!c.bitacora_ventas) c.bitacora_ventas = [];
-      });
-      clientes = nuevos;
-      refreshTodasLasVistas();
-    } catch (e) { /* noop */ }
-  });
-
-  window.storage.watch('productos', (value) => {
-    if (value == null) return;
-    try { productos = JSON.parse(value); refreshTodasLasVistas(); } catch (e) { /* noop */ }
-  });
-
-  window.storage.watch('pedidos_pendientes', (value) => {
-    if (value == null) return;
-    try {
-      pedidosPendientes = JSON.parse(value);
-      migrarPedidosPendientes();
-      refreshTodasLasVistas();
-    } catch (e) { /* noop */ }
+  // Colecciones con guardado seguro: al llegar un cambio (propio o de otro usuario)
+  // se actualiza la "base" contra la que se calculan los próximos cambios.
+  Object.keys(COLECCIONES).forEach(key => {
+    window.storage.watch(key, (value) => {
+      if (value == null) return;
+      try {
+        const str = typeof value === 'string' ? value : JSON.stringify(value);
+        COLECCIONES[key].set(parseSeguro(str));
+        baseRemota[key] = str;
+        if (key === 'notificaciones') { renderNotifBell(); return; }
+        if (key === 'papelera') {
+          if ($('papeleraOverlay').classList.contains('open')) renderPapelera();
+          return;
+        }
+        refreshTodasLasVistas();
+      } catch (e) { /* dato inválido, se ignora este cambio */ }
+    });
   });
 
   window.storage.watch('objetivo_mensual_items', (value) => {
     if (value == null) return;
     objetivoMensual = Number(value) || 0;
     refreshTodasLasVistas();
-  });
-
-  window.storage.watch('papelera', (value) => {
-    if (value == null) return;
-    try {
-      papelera = JSON.parse(value);
-      if ($('papeleraOverlay').classList.contains('open')) renderPapelera();
-    } catch (e) { /* noop */ }
-  });
-
-  window.storage.watch('egresos', (value) => {
-    if (value == null) return;
-    try {
-      egresos = JSON.parse(value);
-      egresos.forEach(e => {
-        if (e.moneda === undefined) e.moneda = 'ARS';
-        if (e.categoria === undefined) e.categoria = '';
-        if (e.recurrente === undefined) e.recurrente = false;
-      });
-      refreshTodasLasVistas();
-    } catch (e) { /* noop */ }
   });
 
   window.storage.watch('flujo_config', (value) => {
@@ -7604,8 +7995,270 @@ function activarSincronizacionEnVivo() {
   });
 }
 
+/* ===================== LOGIN ===================== */
+
+function describirDispositivo() {
+  const ua = navigator.userAgent || '';
+  const so = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Linux' : 'otro sistema';
+  const nav = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'navegador';
+  return `Desde ${nav} en ${so}`;
+}
+
+function mostrarErrorLogin(msg) {
+  $('loginError').textContent = msg;
+  $('loginError').classList.toggle('visible', !!msg);
+}
+
+function mensajeErrorAuth(e) {
+  const code = (e && e.code) || '';
+  if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email', 'auth/invalid-login-credentials'].includes(code)) {
+    return 'Usuario o contraseña incorrectos.';
+  }
+  if (code === 'auth/too-many-requests') return 'Demasiados intentos fallidos. Esperá unos minutos y probá de nuevo.';
+  if (code === 'auth/user-disabled') return 'Este usuario está deshabilitado. Hablá con el administrador.';
+  if (code === 'auth/network-request-failed') return 'Sin conexión a internet. Revisá la red y probá de nuevo.';
+  if (code === 'auth/operation-not-allowed') return 'El ingreso con usuario y contraseña no está habilitado en Firebase (Authentication → Sign-in method → Email/Password).';
+  return 'No se pudo ingresar' + (code ? ` (${code})` : '') + '.';
+}
+
+function esperarLogin() {
+  return new Promise((resolve) => {
+    let resuelto = false;
+    window.authApi.onChange((user) => {
+      if (user) {
+        usuarioActual = {uid: user.uid, email: user.email, nombre: nombreDesdeEmail(user.email)};
+        $('userNombre').textContent = usuarioActual.nombre;
+        $('loginOverlay').classList.add('oculto');
+        if (!resuelto) { resuelto = true; resolve(); }
+      } else {
+        // Sin sesión (o se cerró): se muestra el login
+        if (resuelto) { location.reload(); return; }
+        $('loginOverlay').classList.remove('oculto');
+        $('btnLogin').disabled = false;
+        $('btnLogin').textContent = 'Ingresar';
+        setTimeout(() => $('loginUsuario').focus(), 50);
+      }
+    });
+  });
+}
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const usuario = $('loginUsuario').value.trim();
+  const password = $('loginPassword').value;
+  if (!usuario || !password) { mostrarErrorLogin('Completá usuario y contraseña.'); return; }
+  mostrarErrorLogin('');
+  $('btnLogin').disabled = true;
+  $('btnLogin').textContent = 'Ingresando…';
+  window._loginRecienHecho = true;
+  try {
+    await window.authApi.login(emailDesdeUsuario(usuario), password);
+    $('loginPassword').value = '';
+  } catch (err) {
+    window._loginRecienHecho = false;
+    mostrarErrorLogin(mensajeErrorAuth(err));
+    $('btnLogin').disabled = false;
+    $('btnLogin').textContent = 'Ingresar';
+  }
+});
+
+$('btnUserMenu').addEventListener('click', (e) => {
+  e.stopPropagation();
+  $('userMenu').classList.toggle('open');
+});
+document.addEventListener('click', (e) => {
+  if (!$('userMenu').contains(e.target) && e.target !== $('btnUserMenu')) $('userMenu').classList.remove('open');
+});
+
+$('btnLogout').addEventListener('click', async () => {
+  $('userMenu').classList.remove('open');
+  const ok = await confirmarAccion('¿Cerrar sesión en esta computadora?');
+  if (!ok) return;
+  await registrarAuditoria({coleccion: 'sesion', entidad: 'Sistema', entidad_id: 'sesion', tipo: 'modificacion', accion: 'Cerró sesión', descripcion: ''});
+  await window.authApi.logout();
+});
+
+$('btnCambiarPassword').addEventListener('click', () => {
+  $('userMenu').classList.remove('open');
+  ['pwActual', 'pwNueva', 'pwRepetir'].forEach(id => { $(id).value = ''; });
+  $('passwordOverlay').classList.add('open');
+  $('pwActual').focus();
+});
+$('btnPwCancelar').addEventListener('click', () => $('passwordOverlay').classList.remove('open'));
+$('btnPwGuardar').addEventListener('click', async () => {
+  const actual = $('pwActual').value, nueva = $('pwNueva').value, rep = $('pwRepetir').value;
+  if (!actual || !nueva) { mostrarAviso('Completá la contraseña actual y la nueva.', 'error'); return; }
+  if (nueva.length < 6) { mostrarAviso('La contraseña nueva tiene que tener al menos 6 caracteres.', 'error'); return; }
+  if (nueva !== rep) { mostrarAviso('Las dos contraseñas nuevas no coinciden.', 'error'); return; }
+  try {
+    await window.authApi.cambiarPassword(actual, nueva);
+    $('passwordOverlay').classList.remove('open');
+    mostrarAviso('Contraseña actualizada.');
+    await registrarAuditoria({coleccion: 'sesion', entidad: 'Sistema', entidad_id: 'sesion', tipo: 'modificacion', accion: 'Cambió su contraseña', descripcion: ''});
+  } catch (err) {
+    mostrarAviso(mensajeErrorAuth(err).replace('Usuario o contraseña incorrectos', 'La contraseña actual no es correcta'), 'error');
+  }
+});
+
+/* ===================== HISTORIAL DE CAMBIOS ===================== */
+
+let historialCache = [];
+let historialFiltroId = null;
+let historialFiltroIdLabel = '';
+const HISTORIAL_MAX = 3000;
+
+const NOMBRES_CAMPOS = {
+  cliente: 'Cliente', factura: 'N° factura', monto: 'Monto', fecha_venta: 'Fecha de venta',
+  fecha_vencimiento: 'Vencimiento', productos: 'Productos', condicion: 'Condición', metodo: 'Método',
+  notas: 'Notas', estado: 'Estado', fecha_pago: 'Fecha de pago', pagos: 'Pagos', gestiones: 'Gestiones de cobro',
+  nombre: 'Nombre', telefono: 'Teléfono', cuit: 'CUIT', email: 'Email', saldo_favor: 'Saldo a favor',
+  movimientos_saldo: 'Movimientos de saldo', bitacora_ventas: 'Charlas comerciales', estimado_mensual: 'Estimado/mes',
+  condicion_habitual: 'Condición habitual', metodo_habitual: 'Método habitual', unidad: 'Unidad',
+  numero: 'N° pedido', fecha: 'Fecha', facturado: 'Facturado', fecha_facturado: 'Fecha facturado',
+  concepto: 'Concepto', moneda: 'Moneda', categoria: 'Categoría', recurrente: 'Recurrente',
+  saldo_ars: 'Saldo ARS', saldo_usd: 'Saldo USD', saldo_fecha: 'Fecha del saldo', deuda_total: 'Deuda total',
+  nomina_monto: 'Monto nómina', nomina_fecha: 'Fecha nómina', sin_pedido_urgencia: 'Sin pedido (urgencia)',
+  pedidos_vinculados: 'Pedidos vinculados', pedidos_origen: 'Pedidos de origen', objetivo_mensual: 'Objetivo mensual'
+};
+
+function valorLegible(campo, str) {
+  if (str === '' || str == null) return '(vacío)';
+  let v;
+  try { v = JSON.parse(str); } catch (e) { return str; }
+  if (v === null) return '(vacío)';
+  if (typeof v === 'boolean') return v ? 'Sí' : 'No';
+  if (typeof v === 'number') return ['monto', 'saldo_favor', 'saldo_ars', 'deuda_total', 'nomina_monto'].includes(campo) ? formatMonto(v) : String(v);
+  if (typeof v === 'string') return /^\d{4}-\d{2}-\d{2}$/.test(v) ? formatFecha(v) : v;
+  if (Array.isArray(v)) {
+    if (campo === 'pagos') return v.length ? v.map(p => `${formatMonto(Number(p.monto) || 0)} (${formatFecha(p.fecha_cobro || p.fecha)})`).join(', ') : '(ninguno)';
+    if (campo === 'productos') return v.length ? v.map(p => p.producto + (p.cantidad != null ? ` (${p.cantidad})` : '')).join(', ') : '(ninguno)';
+    if (campo === 'gestiones' || campo === 'bitacora_ventas') return `${v.length} nota${v.length === 1 ? '' : 's'}`;
+    return `${v.length} elemento${v.length === 1 ? '' : 's'}`;
+  }
+  return str.length > 200 ? str.slice(0, 200) + '…' : str;
+}
+
+async function cargarHistorial() {
+  $('histLista').innerHTML = '<div class="loading">Cargando historial...</div>';
+  try {
+    historialCache = (await window.storage.leerAuditoria(HISTORIAL_MAX)).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  } catch (e) {
+    console.error(e);
+    historialCache = [];
+    $('histLista').innerHTML = '<div class="empty"><h3>No se pudo leer el historial</h3><p>Revisá la conexión o los permisos de la base (reglas de Firebase).</p></div>';
+    return;
+  }
+  const usuarios = Array.from(new Set(historialCache.map(h => h.usuario).filter(Boolean))).sort();
+  const sel = $('histUsuario');
+  const actual = sel.value;
+  sel.innerHTML = '<option value="">Todos los usuarios</option>' + usuarios.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('');
+  sel.value = usuarios.includes(actual) ? actual : '';
+  renderHistorial();
+}
+
+function historialFiltrado() {
+  const q = $('histBuscador').value.trim().toLowerCase();
+  const usuario = $('histUsuario').value;
+  const entidad = $('histEntidad').value;
+  const desde = $('histDesde').value;
+  const hasta = $('histHasta').value;
+  return historialCache.filter(h => {
+    if (historialFiltroId && h.entidad_id !== historialFiltroId) return false;
+    if (usuario && h.usuario !== usuario) return false;
+    if (entidad && h.entidad !== entidad) return false;
+    const dia = h.ts ? toISODate(new Date(h.ts)) : '';
+    if (desde && dia < desde) return false;
+    if (hasta && dia > hasta) return false;
+    if (q && !`${h.accion || ''} ${h.descripcion || ''} ${h.usuario || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function histItemHTML(h, idx) {
+  const fecha = h.ts ? new Date(h.ts) : null;
+  const cuando = fecha ? `${formatFechaObj(fecha)} ${String(fecha.getHours()).padStart(2, '0')}:${String(fecha.getMinutes()).padStart(2, '0')}` : '';
+  const clase = h.entidad === 'Sistema' || h.entidad === 'Configuración' ? 'sistema' : (h.tipo || '');
+  const cambios = Array.isArray(h.cambios) ? h.cambios : [];
+  let detalle = '';
+  if (cambios.length) {
+    detalle = `<div class="hist-cambios" id="histDet${idx}" style="display:none;">${cambios.map(c => `
+      <div class="hist-cambio">
+        <span class="hist-cambio-campo">${escapeHtml(NOMBRES_CAMPOS[c.campo] || c.campo)}</span>
+        <span class="hist-cambio-valor"><span class="antes">${escapeHtml(valorLegible(c.campo, c.antes))}</span> → <span class="despues">${escapeHtml(valorLegible(c.campo, c.despues))}</span></span>
+      </div>`).join('')}</div>`;
+  } else if (h.registro_eliminado) {
+    detalle = `<div class="hist-cambios" id="histDet${idx}" style="display:none;"><div class="hist-cambio-valor" style="font-size:11.5px;">${escapeHtml(h.registro_eliminado)}</div></div>`;
+  }
+  const toggle = detalle
+    ? `<button class="hist-detalle-toggle" onclick="toggleHistDetalle(${idx})">${cambios.length ? `Ver qué cambió (${cambios.length})` : 'Ver datos del registro eliminado'}</button>`
+    : '';
+  return `
+    <div class="hist-item ${clase}">
+      <div class="hist-item-top">
+        <span class="hist-item-accion">${escapeHtml(h.accion || '')}</span>
+        <span class="hist-item-quien"><b>${escapeHtml(h.usuario || 'desconocido')}</b> · ${cuando}</span>
+      </div>
+      ${h.descripcion ? `<div class="hist-item-desc">${escapeHtml(h.descripcion)}</div>` : ''}
+      ${h.conflicto ? `<div class="hist-item-conflicto">⚠️ ${escapeHtml(h.conflicto)}</div>` : ''}
+      ${toggle}
+      ${detalle}
+    </div>`;
+}
+
+function toggleHistDetalle(idx) {
+  const el = $('histDet' + idx);
+  if (el) el.style.display = el.style.display === 'none' ? '' : 'none';
+}
+
+function renderHistorial() {
+  $('histFiltroId').innerHTML = historialFiltroId
+    ? `<span class="hist-filtro-id">Mostrando solo: ${escapeHtml(historialFiltroIdLabel)} <button onclick="quitarFiltroHistorialId()" title="Quitar filtro">✕</button></span>`
+    : '';
+  const lista = historialFiltrado();
+  if (historialCache.length === 0) {
+    $('histLista').innerHTML = '<div class="empty"><h3>Todavía no hay cambios registrados</h3><p>Desde ahora, cada cosa que se cargue, modifique o elimine va a quedar acá con el usuario que la hizo.</p></div>';
+    return;
+  }
+  if (lista.length === 0) {
+    $('histLista').innerHTML = '<div class="empty"><h3>No hay movimientos con esos filtros</h3></div>';
+    return;
+  }
+  const MAX_MOSTRAR = 300;
+  $('histLista').innerHTML = lista.slice(0, MAX_MOSTRAR).map(histItemHTML).join('') +
+    (lista.length > MAX_MOSTRAR ? `<p class="footnote">Se muestran los ${MAX_MOSTRAR} más recientes de ${lista.length}. Usá los filtros para acotar.</p>` : '');
+}
+
+function quitarFiltroHistorialId() {
+  historialFiltroId = null;
+  historialFiltroIdLabel = '';
+  renderHistorial();
+}
+
+function verHistorialDe(id) {
+  const v = ventas.find(x => x.id === id);
+  const p = pedidosPendientes.find(x => x.id === id);
+  historialFiltroId = id;
+  historialFiltroIdLabel = v ? `Fact. ${v.factura} — ${v.cliente}` : (p ? COLECCIONES.pedidos_pendientes.desc(p) : id);
+  const tab = document.querySelector('#tabs .tab[data-tab="historial"]');
+  if (tab) tab.click();
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+['histBuscador'].forEach(id => $(id).addEventListener('input', renderHistorial));
+['histUsuario', 'histEntidad', 'histDesde', 'histHasta'].forEach(id => $(id).addEventListener('change', renderHistorial));
+$('btnHistActualizar').addEventListener('click', cargarHistorial);
+
 (async () => {
   await window.storageReady;
+  if (!window.authApi || !window.storage) {
+    $('btnLogin').textContent = 'Sin conexión';
+    mostrarErrorLogin('No se pudo conectar con el servidor. Revisá la conexión a internet y recargá la página.');
+    return;
+  }
+  await esperarLogin();
+  if (window._loginRecienHecho) {
+    registrarAuditoria({coleccion: 'sesion', entidad: 'Sistema', entidad_id: 'sesion', tipo: 'modificacion', accion: 'Inició sesión', descripcion: describirDispositivo()});
+  }
   await cargarNotificaciones();
   await cargarVentas();
   await cargarClientes();
